@@ -28,6 +28,25 @@ struct network_info {
     struct in_addr netmask;
 };
 
+// map of services to ports
+struct service {
+    int port;
+    char *name;
+};
+
+struct service service_map[] = {
+    {22, "ssh"},
+    {23, "telnet"}, // unencrypted remote shell
+    {53, "dns"},
+    {80, "http"},
+    {443, "https"},
+    {445, "smb"}, // "server message block", network file sharing
+    {631, "iip"}, // printing
+    {8000, "http-alt"},
+    {8080, "http-alt"}
+};
+
+
 // populate network info
 int get_network_info(struct network_info *info) {
     // needed for SOCU_GetIPInfo call, but we do not use result
@@ -48,7 +67,7 @@ int validate_port(int port) {
     }
 }
 
-int tcp_probe(char *host, int port) {
+int tcp_probe(char *host, int port, int waittime) {
     if (validate_port(port) == -1) {
         printf("# invalid port: must be in [1,65535]");
         return -1;
@@ -79,8 +98,7 @@ int tcp_probe(char *host, int port) {
         return -1;
     }
     // attempt connection
-    if ( (connect(client_fd, (struct sockaddr*)&target_addr, sizeof(target_addr)) ) == -1) {
-        printf("# connect() returned -1, errno=%d\n", errno);
+    if ((connect(client_fd, (struct sockaddr*)&target_addr, sizeof(target_addr))) == -1) {
         // connection failed immediately
         if (errno != EINPROGRESS) {
             printf("# connection error\n");
@@ -91,13 +109,13 @@ int tcp_probe(char *host, int port) {
         fd_set writefds; // collection of file descriptors (fd); select() requires an fd set
         FD_ZERO(&writefds); // clear the set
         FD_SET(client_fd, &writefds); // add socket fd to set
-        // wait up to 1 sec + 0 microsec for connection to finish
+        // wait up to waittime sec + 0 microsec for connection to finish
         struct timeval timeout = {
-            .tv_sec = 1,
+            .tv_sec = waittime,
             .tv_usec = 0
         };
         // select() allows us to wait for connection to finish
-        // status>0 connection succeeded
+        // status>0 socket is ready
         int status = select(
             client_fd + 1, // this arg is #fds considered by select(). it starts from zero, so add 1
             NULL, // fds for reading
@@ -116,30 +134,45 @@ int tcp_probe(char *host, int port) {
             printf("# select error\n");
             close(client_fd);
             return -1;
+
         }
-        // verify connection successful
-        int socket_error;
-        socklen_t len = sizeof(socket_error);
-        if (getsockopt(
+        if (status > 0) {
+            printf("# socket is ready\n");
+            // getsockopt() approach would set SO_ERROR = -26 when socket was ready
+            // workaround is to reconnect 
+            // https://github.com/devkitPro/libctru/issues/412
+            int result = connect(
                 client_fd,
-                SOL_SOCKET,
-                SO_ERROR,
-                &socket_error,
-                &len
-            ) == -1
-        ) {
-            printf("# getsockopt error\n");
-            close(client_fd);
-            return -1;
-        }
-        // connection failed
-        if (socket_error != 0) {
-            printf("# connection failed\n");
+                (struct sockaddr*)&target_addr,
+                sizeof(target_addr)
+            );
+            int connect_errno = errno;
+
+            if (result == 0 || connect_errno == EISCONN) {
+                printf("# connection succeeded\n");
+                close(client_fd);
+                return 0;
+            }
+
+            if (connect_errno == ECONNREFUSED) {
+                printf("# host reachable, connection refused\n");
+                close(client_fd);
+                return 0;
+            }
+
+            if (connect_errno == ETIMEDOUT) {
+                printf("# connection timeout\n");
+                close(client_fd);
+                return -1;
+            }
+
+            printf("# connection failed, errno=%d\n", errno);
             close(client_fd);
             return -1;
         }
     }
-    close(client_fd); // cleanup df
+    printf("# connection immediately succeeded\n");
+    close(client_fd); // cleanup fd
     return 0;
 }
 
@@ -161,35 +194,6 @@ void print_bottom(int row, int col, char *text, PrintConsole *screen) {
 	printf("\x1b[%d;%dH%s", row, col, text);
 }
 
-// https://github.com/devkitPro/3ds-examples/blob/master/network/sockets/source/sockets.c
-void socShutdown() {
-	printf("waiting for socExit...\n");
-	socExit();
-}
-
-// https://github.com/devkitPro/3ds-examples/blob/master/network/sockets/source/sockets.c
-void failExit(const char *fmt, ...) {
-	if(sock>0) close(sock);
-	if(csock>0) close(csock);
-
-	va_list ap;
-
-	printf(CONSOLE_RED);
-	va_start(ap, fmt);
-	vprintf(fmt, ap);
-	va_end(ap);
-	printf(CONSOLE_RESET);
-	printf("\nPress B to exit\n");
-
-	while (aptMainLoop()) {
-		gspWaitForVBlank();
-		hidScanInput();
-
-		u32 kDown = hidKeysDown();
-		if (kDown & KEY_B) exit(0);
-	}
-}
-
 int main(int argc, char const* argv[]) {
     char ip_str[INET_ADDRSTRLEN];
     char netmask_str[INET_ADDRSTRLEN];
@@ -203,6 +207,8 @@ int main(int argc, char const* argv[]) {
 	consoleInit(GFX_BOTTOM, &bottomscreen);
     char message_top[(30*50)+1];
     char message_bottom[(30*40)+1];
+
+    // necessary setup for getting network info an creating sockets for probes
     u32 *soc_buffer = (u32 *)memalign(SOC_ALIGN, SOC_BUFFERSIZE);
     if (soc_buffer == NULL) {
         print_bottom(5, 5, "failed to allocate soc buffer", &bottomscreen);
@@ -213,7 +219,7 @@ int main(int argc, char const* argv[]) {
         free(soc_buffer);
         return 1;
     }
-    // atexit(socShutdown);
+
     char title[] = "3DS host discovery";
     char exit_info[] = "Press START to exit";
     char prompt[] = "Press X to launch probe";
@@ -239,12 +245,17 @@ int main(int argc, char const* argv[]) {
         if (inet_ntop(AF_INET, &net_info.ip, ip_str, sizeof(ip_str)) == NULL) {
             print_bottom(5, 5, "# IP conversion failed\n", &bottomscreen);
         }
+        if (inet_ntop(AF_INET, &net_info.netmask, netmask_str, sizeof(netmask_str)) == NULL) {
+            print_bottom(6, 5, "# NETMASK conversion failed\n", &bottomscreen);
+        }
         snprintf(message_bottom, sizeof(message_bottom), "IP: %s\n", ip_str);
         print_bottom(5,5, message_bottom,&bottomscreen);
+        snprintf(message_bottom, sizeof(message_bottom), "NETMASK: %s\n", netmask_str);
+        print_bottom(6,5, message_bottom,&bottomscreen);
 		if (kDown & KEY_X) {
             int result_pass, result_fail;
-            result_pass = tcp_probe("10.0.0.39", 8000);
-            result_fail = tcp_probe("10.0.0.40", 8000);
+            result_pass = tcp_probe("10.0.0.39", 8000, 3);
+            result_fail = tcp_probe("10.0.0.40", 8000, 3);
             printf("# result_pass=%d result_fail%d\n", result_pass, result_fail);
         }
         if (kDown & KEY_Y) {
@@ -286,3 +297,37 @@ int main(int argc, char const* argv[]) {
 
 //     return 0;
 // }
+
+
+
+        // verify connection successful
+    //     int socket_error;
+    //     socklen_t len = sizeof(socket_error);
+    //     if (getsockopt(
+    //             client_fd,
+    //             SOL_SOCKET,
+    //             SO_ERROR,
+    //             &socket_error,
+    //             &len
+    //         ) == -1
+    //     ) {
+    //         printf("# getsockopt error\n");
+    //         close(client_fd);
+    //         return -1;
+    //     }
+    //     printf("# SO_ERROR=%d\n", socket_error);
+    //     printf("# ECONNREFUSED=%d ETIMEDOUT=%d\n",
+    //         ECONNREFUSED, ETIMEDOUT);
+    //     // connection refused
+    //     if (socket_error == ECONNREFUSED) {
+    //         printf("# connection refused\n");
+    //         close(client_fd);
+    //         return -1;
+    //     }
+    //     // connection failed
+    //     if (socket_error != 0) {
+    //         printf("# connection failed\n");
+    //         close(client_fd);
+    //         return -1;
+    //     }
+    // }

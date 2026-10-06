@@ -1,3 +1,124 @@
+# 2026-10-05
+
+## goals
+
+1. debug tcp connection failure
+
+3ds client
+```
+// probe 1
+// immediate
+# connect() returend -1, errno=119
+// after a few seconds
+# connection failed
+// probe 2
+# connection returned -1, errno=119
+# connection timeout
+# result_pass=-1 result_fail=-1
+```
+
+note: errno=119=EINPROGRESS
+
+ECONNREFUSED | 111
+ETIMEDOUT | 116
+EINPROGRESS | 119
+
+```
+//probe1
+# connect() returend -1, errno=119
+# EINPROGRESS=119
+# ECONNREFUSED=111
+# ETIMEDOUT=116
+# SO_ERROR=-26
+# ECONNREFUSED=111 ETIMEDOUT=116
+# connection failed
+// probe 2
+# connect() returend -1, errno=119
+# EINPROGRESS=119
+# ECONNREFUSED=111
+# ETIMEDOUT=116
+# connection timeout
+# result_pass=-1 result_fail=-1
+
+```
+
+working now, the trick is to call connect() again after socket is ready.
+
+## summary
+
+- removed getsockopt() code to handle result bc this is known to be unreliable on 3ds
+- after initial socket setup, a second connect() call is made and evaluated for result
+
+## next steps
+
+- simplify code and document
+- feature: scan entire private ipv4 at relevant ports
+  - use netmask and ip to get subnet range
+- plan final interface
+- finalize
+
+# 2026-10-02
+
+## goals
+
+1. document build and 3dslink
+2. understand why tcp probe is being received by server, but client (3ds) does not record this
+
+## goal 2: document build and 3dslink
+
+client
+```
+# connect() returned -1, errno=119
+# connection timeout
+# connect() returned -1, errno=119
+# connection timeout
+# result_pass=-1 result_fail=-1
+```
+
+server
+```
+Exception occurred during processing of request from ('10.0.0.100', 60489)
+Traceback (most recent call last):
+  File "/home/jake/miniconda3/lib/python3.13/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jake/miniconda3/lib/python3.13/http/server.py", line 1317, in finish_request
+    self.RequestHandlerClass(request, client_address, self,
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                             directory=args.directory)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jake/miniconda3/lib/python3.13/http/server.py", line 672, in __init__
+    super().__init__(*args, **kwargs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/home/jake/miniconda3/lib/python3.13/socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/home/jake/miniconda3/lib/python3.13/http/server.py", line 436, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/jake/miniconda3/lib/python3.13/http/server.py", line 404, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/home/jake/miniconda3/lib/python3.13/socket.py", line 719, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 104] Connection reset by peer
+----------------------------------------
+```
+
+i noticed the waittime was only set to 1 second.
+
+increased to 10 seconds now
+
+client connection fails instead of timing out
+```
+...
+# connection failed
+...
+```
+
+
+
 # 2026-09-25
 
 ## goals
