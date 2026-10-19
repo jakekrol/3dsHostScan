@@ -6,6 +6,7 @@
 #include <netinet/in.h> // struct in_addr
 #include <stdio.h> // input and output
 #include <stdlib.h>
+#include <stdint.h> // uint32_t and other types
 #include <stdarg.h>
 #include <string.h>
 #include <sys/select.h> //
@@ -17,11 +18,6 @@
 #define SOC_BUFFERSIZE  0x100000
 s32 sock = -1, csock = -1;
 
-/* to-do
-test tcp client connection code for a single (ip,port)
-track connection efficacy
-apply this systematically to a many ips and ports (research which IPs are appropriate for local)
-*/
 
 struct network_info {
     struct in_addr ip;
@@ -49,7 +45,7 @@ struct service service_map[] = {
 
 // populate network info
 int get_network_info(struct network_info *info) {
-    // needed for SOCU_GetIPInfo call, but we do not use result
+    // in_addr struct needed for SOCU_GetIPInfo call
     struct in_addr broadcast;
     return SOCU_GetIPInfo(
         &info->ip,
@@ -58,6 +54,18 @@ int get_network_info(struct network_info *info) {
     );
 }
 
+// get range of hosts on private network
+void set_host_range(struct network_info *info, uint32_t range[]) {
+    // convert network byte order to host order
+    uint32_t ip=ntohl(info->ip.s_addr);
+    uint32_t netmask=ntohl(info->netmask.s_addr);
+    // network is bitwise AND of IP and netmask
+    uint32_t network = ip & netmask;
+    // broadcast address is OR of nsetwork addr and NOT of netmask
+    uint32_t broadcast = network | ~netmask;
+    range[0] = network + 1;
+    range[1] = broadcast - 1;
+}
 
 int validate_port(int port) {
     if (port < 1 || port > 65535) {
@@ -197,6 +205,8 @@ void print_bottom(int row, int col, char *text, PrintConsole *screen) {
 int main(int argc, char const* argv[]) {
     char ip_str[INET_ADDRSTRLEN];
     char netmask_str[INET_ADDRSTRLEN];
+    char host_start_str[INET_ADDRSTRLEN];
+    char host_end_str[INET_ADDRSTRLEN];
     gfxInitDefault();
     // register gfxExit to be run when app quits
 	// this can help simplify error handling
@@ -220,6 +230,7 @@ int main(int argc, char const* argv[]) {
         return 1;
     }
 
+
     char title[] = "3DS host discovery";
     char exit_info[] = "Press START to exit";
     char prompt[] = "Press X to launch probe";
@@ -237,7 +248,7 @@ int main(int argc, char const* argv[]) {
 		u32 kDown = hidKeysDown();
 		if (kDown & KEY_START) break; // break in order to return to hbmenu
 
-        /// get network info
+        // get network info
         struct network_info net_info;
         if (get_network_info(&net_info) != 0) {
             print_bottom(3, 5, "# failed to get network info\n", &bottomscreen);
@@ -248,10 +259,25 @@ int main(int argc, char const* argv[]) {
         if (inet_ntop(AF_INET, &net_info.netmask, netmask_str, sizeof(netmask_str)) == NULL) {
             print_bottom(6, 5, "# NETMASK conversion failed\n", &bottomscreen);
         }
+        // range of hosts to search
+        uint32_t host_range[2];
+        set_host_range(&net_info, host_range);
+        struct in_addr tmp_addr = {.s_addr = htonl(host_range[0])}; // temporary struct for printing
+        if (inet_ntop(AF_INET, &tmp_addr, host_start_str, sizeof(host_start_str)) == NULL) {
+            print_bottom(7, 5, "# failed to show starting host \n", &bottomscreen);
+        }
+        tmp_addr.s_addr = htonl(host_range[1]);
+        if (inet_ntop(AF_INET, &tmp_addr, host_end_str, sizeof(host_end_str)) == NULL) {
+            print_bottom(8, 5, "# failed to show ending host \n", &bottomscreen);
+        }
         snprintf(message_bottom, sizeof(message_bottom), "IP: %s\n", ip_str);
         print_bottom(5,5, message_bottom,&bottomscreen);
         snprintf(message_bottom, sizeof(message_bottom), "NETMASK: %s\n", netmask_str);
         print_bottom(6,5, message_bottom,&bottomscreen);
+        snprintf(message_bottom, sizeof(message_bottom), "Host start: %s\n", host_start_str);
+        print_bottom(7,5, message_bottom,&bottomscreen);
+        snprintf(message_bottom, sizeof(message_bottom), "Host end: %s\n", host_end_str);
+        print_bottom(8,5, message_bottom,&bottomscreen);
 		if (kDown & KEY_X) {
             int result_pass, result_fail;
             result_pass = tcp_probe("10.0.0.39", 8000, 3);
@@ -271,63 +297,3 @@ int main(int argc, char const* argv[]) {
     }
     return 0;
 }
-
-// int main(void)
-// {
-//     gfxInitDefault();
-//     consoleInit(GFX_TOP, NULL);
-
-//     printf("Hello from nmap3ds!\n");
-//     printf("libctru is working.\n");
-//     printf("\nPress START to exit.");
-
-//     while (aptMainLoop())
-//     {
-//         hidScanInput();
-
-//         if (hidKeysDown() & KEY_START)
-//             break;
-
-//         gfxFlushBuffers();
-//         gfxSwapBuffers();
-//         gspWaitForVBlank();
-//     }
-
-//     gfxExit();
-
-//     return 0;
-// }
-
-
-
-        // verify connection successful
-    //     int socket_error;
-    //     socklen_t len = sizeof(socket_error);
-    //     if (getsockopt(
-    //             client_fd,
-    //             SOL_SOCKET,
-    //             SO_ERROR,
-    //             &socket_error,
-    //             &len
-    //         ) == -1
-    //     ) {
-    //         printf("# getsockopt error\n");
-    //         close(client_fd);
-    //         return -1;
-    //     }
-    //     printf("# SO_ERROR=%d\n", socket_error);
-    //     printf("# ECONNREFUSED=%d ETIMEDOUT=%d\n",
-    //         ECONNREFUSED, ETIMEDOUT);
-    //     // connection refused
-    //     if (socket_error == ECONNREFUSED) {
-    //         printf("# connection refused\n");
-    //         close(client_fd);
-    //         return -1;
-    //     }
-    //     // connection failed
-    //     if (socket_error != 0) {
-    //         printf("# connection failed\n");
-    //         close(client_fd);
-    //         return -1;
-    //     }
-    // }
