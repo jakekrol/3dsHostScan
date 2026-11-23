@@ -2,6 +2,7 @@
 #include <arpa/inet.h> // converting IP addresses to and from bytes
 #include <errno.h> // error handling
 #include <fcntl.h> // socket file descriptor flag control
+#include <inttypes.h> // uint32_t printing
 #include <malloc.h> // memory allocation
 #include <netinet/in.h> // struct in_addr
 #include <stdio.h> // input and output
@@ -41,7 +42,8 @@ struct service service_map[] = {
     {8000, "http-alt"},
     {8080, "http-alt"}
 };
-
+// each element is fixed size. div total by a single element gives # elements
+int n_services = sizeof(service_map) / sizeof(service_map[0]);
 
 // populate network info
 int get_network_info(struct network_info *info) {
@@ -207,6 +209,12 @@ int main(int argc, char const* argv[]) {
     char netmask_str[INET_ADDRSTRLEN];
     char host_start_str[INET_ADDRSTRLEN];
     char host_end_str[INET_ADDRSTRLEN];
+    char host_query_str[INET_ADDRSTRLEN];
+    int port_query;
+    int result;
+    int interrupt = 0;
+    char *service;
+    uint32_t host_query;
     gfxInitDefault();
     // register gfxExit to be run when app quits
 	// this can help simplify error handling
@@ -233,8 +241,9 @@ int main(int argc, char const* argv[]) {
 
     char title[] = "3DS host discovery";
     char exit_info[] = "Press START to exit";
-    char prompt[] = "Press X to launch probe";
+    // char prompt[] = "Press X to launch probe";
     char clear_prompt[] = "Press Y to clear bottom screen";
+    char prompt[] = "Press A to begin scan";
     print_top(16, 5, title, &topscreen);
     print_top(18, 5, exit_info, &topscreen);
     print_top(20, 5, prompt, &topscreen);
@@ -246,6 +255,7 @@ int main(int argc, char const* argv[]) {
         //hidKeysDown returns information about which buttons have been just pressed
         // (and they weren't in the previous frame)
 		u32 kDown = hidKeysDown();
+        u32 kHeld = hidKeysHeld();
 		if (kDown & KEY_START) break; // break in order to return to hbmenu
 
         // get network info
@@ -278,15 +288,60 @@ int main(int argc, char const* argv[]) {
         print_bottom(7,5, message_bottom,&bottomscreen);
         snprintf(message_bottom, sizeof(message_bottom), "Host end: %s\n", host_end_str);
         print_bottom(8,5, message_bottom,&bottomscreen);
-		if (kDown & KEY_X) {
-            int result_pass, result_fail;
-            result_pass = tcp_probe("10.0.0.39", 8000, 3);
-            result_fail = tcp_probe("10.0.0.40", 8000, 3);
-            printf("# result_pass=%d result_fail%d\n", result_pass, result_fail);
-        }
+        // test incrementing IP
+        uint32_t ip_next = ntohl(tmp_addr.s_addr)+1;
+        snprintf(message_bottom, sizeof(message_bottom), "Broadcast host: %08" PRIx32 "\n",ip_next);
+        print_bottom(9,5, message_bottom,&bottomscreen);
+        // targeted test
+		// if (kDown & KEY_X) {
+        //     int result_pass, result_fail;
+        //     result_pass = tcp_probe("10.0.0.40", 8000, 3);
+        //     result_fail = tcp_probe("10.0.0.41", 8000, 3);
+        //     printf("# result_pass=%d result_fail%d\n", result_pass, result_fail);
+        // }
         if (kDown & KEY_Y) {
             consoleSelect(&bottomscreen);
             consoleClear();
+        }
+        // scan hosts
+		if (kDown & KEY_A) {
+            for (uint32_t i = host_range[0]; i <= host_range[1]; i++) {
+            // for (uint32_t i = host_range[0]; i < host_range[0] + 1; i++) {
+                // check for new inputs
+                hidScanInput();
+                kHeld = hidKeysHeld();
+                if ((kHeld & KEY_X) || (interrupt == 1)) {
+                    interrupt=1;
+                    printf("# scan interrupt signaled\n");
+                    break;
+                }
+                host_query = htonl(i);
+                tmp_addr.s_addr = host_query;
+                if (inet_ntop(AF_INET, &tmp_addr, host_query_str, sizeof(host_query_str)) == NULL) {
+                    print_bottom(9, 5, "# failed to show query host \n", &bottomscreen);
+                    continue;
+                }
+                // scan ports
+                for (int j = 0; j < n_services; j++) {
+                // for (int j = 0; j < 1; j++) {
+                    hidScanInput();
+                    kHeld = hidKeysHeld();
+                    if ((kHeld & KEY_X) || (interrupt == 1)) {
+                    printf("# scan interrupt signaled\n");
+                        interrupt=1;
+                        break;
+                    }
+                    port_query = service_map[j].port;
+                    service = service_map[j].name;
+                    result = tcp_probe(host_query_str, port_query, 3);
+                    snprintf(
+                        message_bottom, sizeof(message_bottom),
+                        "host=%s port=%d service=%s result=%d\n",
+                        host_query_str, port_query, service, result
+                    );
+                    print_bottom(10, 5, message_bottom, &bottomscreen);
+                }
+            }
         }
 		// Flush and swap framebuffers
 		gfxFlushBuffers();

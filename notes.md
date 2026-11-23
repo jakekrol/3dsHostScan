@@ -1,3 +1,43 @@
+# 2026-11-22
+
+## goals
+
+1. scan entire private network work at relevant ports
+2. make simple interface to display results
+
+## summary
+
+- added loop over hosts and ports
+- added interrupt support
+
+## next steps
+
+- Try shortening timeout and test for TP/FP to speed up
+- If timeout can be sig. shortened. Then setup results output summary
+- If timeout needs to be 3 sec, then switch to an interactive query and result interface.
+
+# 2026-10-18
+
+## goals
+
+1. scan entire private network work at relevant ports
+2. plan interface for application
+
+# 2026-10-16
+
+## goals
+
+1. scan entire private network work at relevant ports
+2. plan interface for application
+
+## goal 1: scan entire private network at relevant ports
+
+
+
+## next steps
+
+- debug host start printing.
+
 # 2026-10-05
 
 ## goals
