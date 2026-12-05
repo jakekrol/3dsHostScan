@@ -1,3 +1,63 @@
+# 2026-12-4
+
+## goals
+
+1. view results file
+2. do full subnet run
+3. debug final page table view
+
+## goal 1: view results file
+
+- start ftpd on 3ds
+- curl file to computer
+
+## goal 2: do full subnet run
+
+
+# 2026-12-3
+
+## goals
+
+1. add write & read table functions
+2. debug final page table view
+
+# 2026-12-2
+
+## summary
+
+- made sdmc:/3dscan dir
+- added pagination support for table viewing
+
+## next steps
+
+- add write and read table functions
+- debug final page table viewing
+
+# 2026-11-28
+
+## summary
+
+- 1 page of results table can be viewed
+
+## next steps
+
+- allow saving tabular result
+- pre-compute a full run for test viewing
+- add pagination support
+
+# 2026-11-25
+
+## summary
+
+- shortened timeout to 0.5 sec. use 2 attempts per host:port scan. 1 second total.
+- cleaned up UI
+
+## next steps
+
+- display results table
+- test wider port range
+- finalize code and publicize
+
 # 2026-11-22
 
 ## goals

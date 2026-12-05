@@ -12,20 +12,23 @@
 #include <string.h>
 #include <sys/select.h> //
 #include <sys/socket.h>
+#include <sys/stat.h> // mkdir
 #include <unistd.h>
-// socket 
+
+// socket config
 // https://github.com/devkitPro/3ds-examples/blob/master/network/sockets/source/sockets.c
 #define SOC_ALIGN       0x1000
 #define SOC_BUFFERSIZE  0x100000
 s32 sock = -1, csock = -1;
 
+// --- data structures
 
 struct network_info {
     struct in_addr ip;
     struct in_addr netmask;
 };
 
-// map of services to ports
+// service to port
 struct service {
     int port;
     char *name;
@@ -43,15 +46,26 @@ struct service service_map[] = {
     {8080, "http-alt"}
 };
 
-struct int_table {
+struct table {
     int m;
     int n;
     int *data;
     char (*hosts)[16]; // 15 char for IP addr + 1 for null byte
 };
 
-// each element is fixed size. div total by a single element gives # elements
 int n_services = sizeof(service_map) / sizeof(service_map[0]);
+
+// --- math
+
+int min(int a, int b) {
+    if (a < b) {
+        return a;
+    } else {
+        return b;
+    }
+}
+
+// --- network operations
 
 // populate network info
 int get_network_info(struct network_info *info) {
@@ -67,12 +81,12 @@ int get_network_info(struct network_info *info) {
 // get range of hosts on private network
 void set_host_range(struct network_info *info, uint32_t range[]) {
     // convert network byte order to host order
-    uint32_t ip=ntohl(info->ip.s_addr);
-    uint32_t netmask=ntohl(info->netmask.s_addr);
+    uint32_t ip=ntohl(info->ip.s_addr); // e.g., 10.0.0.100
+    uint32_t netmask=ntohl(info->netmask.s_addr); // e.g., 255.255.255.0
     // network is bitwise AND of IP and netmask
-    uint32_t network = ip & netmask;
-    // broadcast address is OR of nsetwork addr and NOT of netmask
-    uint32_t broadcast = network | ~netmask;
+    uint32_t network = ip & netmask; // e.g., 10.0.0.0
+    // broadcast address is OR of network addr and NOT of netmask
+    uint32_t broadcast = network | ~netmask; // e.g., 10.0.0.255
     range[0] = network + 1;
     range[1] = broadcast - 1;
 }
@@ -85,60 +99,117 @@ int validate_port(int port) {
     }
 }
 
+// --- display
 
 void print_top(int row, int col, char *text, PrintConsole *screen) {
     consoleSelect(screen);
-	//To move the cursor you have to print "\x1b[r;cH"; r=row, c=column
-    // r/c are zero-indexed, but apparently this is automatically handled
-    // e.g., r=1 -> row 0. So, when passing use r,c >=1
-	//The top screen has 30 rows and 50 columns
+	// To move the cursor you have to print "\x1b[r;cH"; r=row, c=column
+    // 1-indexed
+	// The top screen has 30 rows and 50 columns
 	printf("\x1b[%d;%dH%s", row, col, text);
 }
 
 void print_bottom(int row, int col, char *text, PrintConsole *screen) {
     consoleSelect(screen);
-	//To move the cursor you have to print "\x1b[r;cH"; r=row, c=column
-    // r/c are zero-indexed, but apparently this is automatically handled
-    // e.g., r=1 -> row 0. So, when passing use r,c >=1
-	//The bottom screen has 30 rows and 40 columns
+	// To move the cursor you have to print "\x1b[r;cH"; r=row, c=column
+    // 1-indexed
+	// The bottom screen has 30 rows and 40 columns
 	printf("\x1b[%d;%dH%s", row, col, text);
 }
 
-void print_table_row(int row, struct int_table *table, PrintConsole *screen) {
-    // pass using 1-indexing
-    // process using 0-indexing
+void print_table_header(PrintConsole *screen) {
+    char message[50] = "host 22 23 53 80 443 445 631 8000 8080\n";
+    print_top(1, 1, message, screen);
+}
+
+void print_table_row(int host_index, int screen_row, struct table *tbl, PrintConsole *screen) {
     char message[50] = {0};
     int offset = 0;
     char *host;
     int start, end;
-    row--;
-    host = table->hosts[row];
+    host = tbl->hosts[host_index];
     offset += snprintf(message, sizeof(message), "%s", host);
-    start = row * table->n;
-    end = start + table->n - 1;
+    start = host_index * tbl->n;
+    end = start + tbl->n - 1;
     
     for (int i=start; i <= end && offset < sizeof(message); i++) {
-        int result = table->data[i];
+        int result = tbl->data[i];
         int written = snprintf(
             message + offset, sizeof(message) - offset,
-            "%s%d", i < end ? " " : "", result
+            "%s%d", i <= end ? " " : "", result
         );
         offset += written;
     }
-    print_top(row, 1, message, screen);
+    print_top(screen_row, 1, message, screen);
 }
-// 10 columns: 1 host + 9 services
-// value width: 15 for col1, 1 for rest
-// value spacing: 1
-// max rows per page: 30
-// for this app, all columns can be shown: 15 + (9 * 2) - 1 = 32 < 50
-// use pages to subset rows
-// void print_table() {
+
+void print_table(int row_start, int row_end, struct table *tbl, PrintConsole *screen) {
+    print_table_header(screen);
+    int row_screen = 2;
+    for (int i = row_start; i < row_end; i++) {
+        print_table_row(i, row_screen, tbl, screen);
+        row_screen++;
+    }
+}
+
+// --- output
+
+int write_table(struct table *tbl, char *out) {
+    FILE *fp = fopen(out, "w");
+    if (fp == NULL) {
+        perror("fopen");
+        return 1;
+    }
+    int rows = tbl->m;
+    int cols = tbl->n;
+    for (int i = 0; i < rows; i++) {
+        fprintf(fp, "%s\t", tbl->hosts[i]);
+        for (int j = 0; j < cols; j++) {
+            int result = tbl->data[(i * cols) + j];
+            if (j < cols - 1) {
+                fprintf(fp, "%d\t", result);
+            }
+            else {
+                fprintf(fp, "%d\n", result);
+            }
+        }
+    }
+    fclose(fp);
+    return 0;
+}
+
+// int read_table(char *file, int cols) {
+//     FILE *fp = fopen(file, "r");
+//     if (fp == NULL) {
+//         perror("fopen");
+//         return 1;
+//     }
+//     char line[15 + (2 * cols) + 1];
+//     char host[16];
+//     while (fgets(line, sizeof(line), fp)) {
+//         // first element is host IP string
+//         char *token = strtok(line, "\t\n");
+//         strcpy(host, token);
+//         // process remaining elements
+//         while (token != NULL) {
+//             int x = atoi(token);
+//             printf("%d ", x);
+
+//             token = strtok(NULL, "\t\n");
+//         }
+
+//         printf("\n");
+//     }
+
+//     fclose(fp);
+//     return 0;
 // }
+
+// --- network operations
 
 int tcp_probe(char *host, int port, PrintConsole *screen, int logrow) {
     if (validate_port(port) == -1) {
-        // printf("# invalid port: must be in [1,65535]");
+        print_bottom(logrow,1,"# invalid port. must be in [1,65535]\n",screen);
         return 0;
     }
     int client_fd;
@@ -148,21 +219,19 @@ int tcp_probe(char *host, int port, PrintConsole *screen, int logrow) {
     target_addr.sin_port = htons(port); // port to short bytes, network ordered
     // convert ip to bytes in network order
     if (inet_pton(AF_INET, host, &target_addr.sin_addr) <=0 ) {
-        // printf(
-        //     "# inet_pton (IP addr conversion) error\n"
-        // );
+        print_bottom(logrow,1,"# inet_pton error\n",screen);
         return 0;
     }
     // make socket
     if ( (client_fd = socket(AF_INET, SOCK_STREAM, 0)) == -1 ) {
-        // printf("# socket creation error\n");
+        print_bottom(logrow,1,"# socket creation error\n", screen);
         return 0;
     }
 
     // get flags for socket file descriptor
     flags = fcntl(client_fd, F_GETFL, 0);
     if (flags == -1 || fcntl(client_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
-        // printf("# fcntl error\n");
+        print_bottom(logrow,1,"# fcntl error\n", screen);
         close(client_fd);
         return 0;
     }
@@ -178,7 +247,7 @@ int tcp_probe(char *host, int port, PrintConsole *screen, int logrow) {
         fd_set writefds; // collection of file descriptors (fd); select() requires an fd set
         FD_ZERO(&writefds); // clear the set
         FD_SET(client_fd, &writefds); // add socket fd to set
-        // wait up to waittime sec + 0 microsec for connection to finish
+        // timeout allowance
         struct timeval timeout = {
             .tv_sec = 0,
             .tv_usec = 500000
@@ -200,7 +269,7 @@ int tcp_probe(char *host, int port, PrintConsole *screen, int logrow) {
         }
         // select() error
         if (status == -1) {
-            // printf("# select error\n");
+            print_bottom(logrow,1,"# select error\n",screen);
             close(client_fd);
             return 0;
 
@@ -245,6 +314,8 @@ int tcp_probe(char *host, int port, PrintConsole *screen, int logrow) {
     return 1;
 }
 
+// --- main
+
 int main(int argc, char const* argv[]) {
     char ip_str[INET_ADDRSTRLEN];
     char netmask_str[INET_ADDRSTRLEN];
@@ -256,13 +327,21 @@ int main(int argc, char const* argv[]) {
     int retries = 2;
     int results[retries];
     int interrupt = 0;
+    int data_rows = 29;
+    int row_start = 0;
+    int row_end = 0;
     char *service;
     uint32_t host_query;
-    struct int_table result_table = {
+    struct table result_table = {
         .data = NULL,
         .hosts = NULL
     };
     int scan_complete = 0;
+    if (mkdir("sdmc:/3dscan", 0777) == 0 || errno == EEXIST) {
+        // Directory exists or was successfully created
+    } else {
+        perror("mkdir");
+    }
     gfxInitDefault();
     // register gfxExit to be run when app quits
 	// this can help simplify error handling
@@ -304,13 +383,15 @@ int main(int argc, char const* argv[]) {
         char scan_prompt[] = "Press A to begin scan";
         char interrupt_prompt[] = "Hold B to interrupt scan";
         char table_prompt[] = "Press X to toggle results table";
-        char clear_prompt[] = "Press Y to clear bottom screen";
+        char clear_prompt[] = "Press Y to clear top screen";
+        char scroll_prompt[] = "Press up/down D-pad to scroll table";
         print_bottom(1, 1, title, &bottomscreen);
         print_bottom(2, 1, exit_info, &bottomscreen);
         print_bottom(3, 1, scan_prompt, &bottomscreen);
         print_bottom(4, 1, interrupt_prompt, &bottomscreen);
         print_bottom(5, 1, table_prompt, &bottomscreen);
         print_bottom(6, 1, clear_prompt, &bottomscreen);
+        print_bottom(7, 1, scroll_prompt, &bottomscreen);
 
         // get network info
         struct network_info net_info;
@@ -338,18 +419,14 @@ int main(int argc, char const* argv[]) {
             print_bottom(logrow, 1, "# failed to show ending host \n", &bottomscreen);
         }
         snprintf(message_bottom, sizeof(message_bottom), "IP: %s\n", ip_str);
-        print_bottom(7,1, message_bottom,&bottomscreen);
-        snprintf(message_bottom, sizeof(message_bottom), "NETMASK: %s\n", netmask_str);
         print_bottom(8,1, message_bottom,&bottomscreen);
-        snprintf(message_bottom, sizeof(message_bottom), "Host start: %s\n", host_start_str);
+        snprintf(message_bottom, sizeof(message_bottom), "NETMASK: %s\n", netmask_str);
         print_bottom(9,1, message_bottom,&bottomscreen);
-        snprintf(message_bottom, sizeof(message_bottom), "Host end: %s\n", host_end_str);
+        snprintf(message_bottom, sizeof(message_bottom), "Host start: %s\n", host_start_str);
         print_bottom(10,1, message_bottom,&bottomscreen);
-
-        // test incrementing IP
-        uint32_t ip_next = ntohl(tmp_addr.s_addr)+1;
-        snprintf(message_bottom, sizeof(message_bottom), "Broadcast host: %08" PRIx32 "\n",ip_next);
+        snprintf(message_bottom, sizeof(message_bottom), "Host end: %s\n", host_end_str);
         print_bottom(11,1, message_bottom,&bottomscreen);
+
         // targeted test
 		// if (kDown & KEY_A) {
         //     int result_pass, result_fail;
@@ -375,12 +452,12 @@ int main(int argc, char const* argv[]) {
             result_table.n = n_services;
             result_table.data=calloc(result_table.m * result_table.n, sizeof(int));
             result_table.hosts = calloc(result_table.m, sizeof(*result_table.hosts));
-            if (result_table.data == NULL) {
+            if (result_table.data == NULL || result_table.hosts == NULL) {
                 print_bottom(logrow, 1, "# failed to allocate results table memory\n", &bottomscreen);
             }
             int row = 0;
-            // for (uint32_t i = host_range[0]; i <= host_range[1]; i++) {
-            for (uint32_t i = host_range[0]; i <= host_range[0] + 1; i++) {
+            for (uint32_t i = host_range[0]; i <= host_range[1]; i++) {
+            // for (uint32_t i = host_range[0]; i <= host_range[0] + 1; i++) {
                 // check for new inputs
                 hidScanInput();
                 kHeld = hidKeysHeld();
@@ -395,7 +472,7 @@ int main(int argc, char const* argv[]) {
                     print_bottom(logrow, 1, "# failed to show query host \n", &bottomscreen);
                     continue;
                 }
-                strcpy(result_table.hosts[i], host_query_str);
+                strcpy(result_table.hosts[row], host_query_str);
                 // scan ports
                 for (int j = 0; j < n_services; j++) {
                 // for (int j = 0; j < 1; j++) {
@@ -431,6 +508,7 @@ int main(int argc, char const* argv[]) {
             row++;
             }
             scan_complete = 1;
+            write_table(&result_table, "sdmc:/3dscan/results.tsv");
         }
         if (kDown & KEY_X) {
             if (scan_complete == 0) {
@@ -441,8 +519,36 @@ int main(int argc, char const* argv[]) {
             if (scan_complete == 1) {
                 consoleSelect(&topscreen);
                 consoleClear();
-                print_table_row(1, &result_table, &topscreen);
+                row_start = 0;
+                row_end = min(row_start + data_rows, result_table.m);
+                print_table(row_start, row_end, &result_table, &topscreen);
             }
+        }
+        // show next page of table rows
+        if ((kDown & KEY_DDOWN) && (scan_complete == 1)) {
+            consoleSelect(&topscreen);
+            consoleClear();
+            row_start += data_rows;
+            row_end = row_start + data_rows;
+            // if start/end out of bounds, show last page
+            if ((row_end > result_table.m + 1) || (row_start > result_table.m)) {
+                row_end = result_table.m + 1;
+                row_start = row_end - data_rows;
+            }
+            print_table(row_start, row_end, &result_table, &topscreen);
+        }
+        // show previous page of table rows
+        if ((kDown & KEY_DUP) && (scan_complete == 1)) {
+            consoleSelect(&topscreen);
+            consoleClear();
+            row_start -= data_rows;
+            row_end = row_start + data_rows;
+            // if start/end out of bounds, show first page
+            if ((row_start < 0) || (row_end <= row_start)) {
+                row_start = 0;
+                row_end = row_start + data_rows;
+            }
+            print_table(row_start, row_end, &result_table, &topscreen);
         }
         interrupt=0; // clear interrupt state
 		// Flush and swap framebuffers
