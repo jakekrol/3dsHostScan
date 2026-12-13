@@ -31,7 +31,7 @@ include $(DEVKITARM)/3ds_rules
 #     - icon.png
 #     - <libctru folder>/default_icon.png
 #---------------------------------------------------------------------------------
-TARGET		:=	host_discovery
+TARGET		:=	HostScan
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data

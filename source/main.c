@@ -15,6 +15,10 @@
 #include <sys/stat.h> // mkdir
 #include <unistd.h>
 
+// screen size
+#define SCREEN_WIDTH 400
+#define SCREEN_HEIGHT 240
+
 // socket config
 // https://github.com/devkitPro/3ds-examples/blob/master/network/sockets/source/sockets.c
 #define SOC_ALIGN       0x1000
@@ -42,8 +46,8 @@ struct service service_map[] = {
     {443, "https"},
     {445, "smb"}, // "server message block", network file sharing
     {631, "iip"}, // printing
-    {8000, "http-alt"},
-    {8080, "http-alt"}
+    {8000, "http"},
+    {25565, "minecraft"}
 };
 
 struct table {
@@ -118,7 +122,7 @@ void print_bottom(int row, int col, char *text, PrintConsole *screen) {
 }
 
 void print_table_header(PrintConsole *screen) {
-    char message[50] = "host 22 23 53 80 443 445 631 8000 8080\n";
+    char message[50] = "host 22 23 53 80 443 445 631 8000 25565\n";
     print_top(1, 1, message, screen);
 }
 
@@ -154,15 +158,24 @@ void print_table(int row_start, int row_end, struct table *tbl, PrintConsole *sc
 
 // --- output
 
-int write_table(struct table *tbl, char *out) {
+int write_table(struct table *tbl, char *out, int logrow, PrintConsole *screen) {
+    char message_top[(30*50)+1];
     FILE *fp = fopen(out, "w");
     if (fp == NULL) {
         perror("fopen");
         return 1;
     }
+    char header[50] = "host\t22\t23\t53\t80\t443\t445\t631\t8000\t25565\n";
+    fprintf(fp, "%s", header);
     int rows = tbl->m;
     int cols = tbl->n;
     for (int i = 0; i < rows; i++) {
+        snprintf(
+            message_top, sizeof(message_top),
+            "# WRITE row=%d host=%s\n",
+            i, tbl->hosts[i]
+        );
+        print_top(logrow, 1, message_top, screen);
         fprintf(fp, "%s\t", tbl->hosts[i]);
         for (int j = 0; j < cols; j++) {
             int result = tbl->data[(i * cols) + j];
@@ -177,6 +190,74 @@ int write_table(struct table *tbl, char *out) {
     fclose(fp);
     return 0;
 }
+
+
+// static void write_u16(FILE *fp, uint16_t v)
+// {
+//     fputc(v&0xff,fp); // write least significant byte
+//     fputc((v>>8)&0xff,fp); // write most significant byte
+// }
+
+// static void write_u32(FILE *fp, uint32_t v)
+// {
+//     write_u16(fp,v&0xffff); // write 2 least significant bytes
+//     write_u16(fp,v>>16); // write 2 most significant bytes
+// }
+
+// int save_screenshot(const char *filename)
+// {
+//     u16 fb_width,fb_height;
+
+//     u8 *fb=gfxGetFramebuffer(
+//         GFX_TOP,GFX_LEFT,&fb_width,&fb_height
+//     );
+
+//     if(!fb || fb_width!=240 || fb_height!=400)
+//         return -1;
+
+//     FILE *fp=fopen(filename,"wb");
+//     if(!fp)
+//         return -1;
+
+//     const uint32_t image_size=SCREEN_WIDTH*SCREEN_HEIGHT*3;
+
+//     /* BMP file header */
+//     fputc('B',fp);
+//     fputc('M',fp);
+//     write_u32(fp,54+image_size);
+//     write_u32(fp,0);
+//     write_u32(fp,54);
+
+//     /* BMP information header */
+//     write_u32(fp,40);
+//     write_u32(fp,SCREEN_WIDTH);
+//     write_u32(fp,SCREEN_HEIGHT);
+//     write_u16(fp,1);
+//     write_u16(fp,24);
+//     write_u32(fp,0);
+//     write_u32(fp,image_size);
+//     write_u32(fp,2835);
+//     write_u32(fp,2835);
+//     write_u32(fp,0);
+//     write_u32(fp,0);
+
+//     /* Pixel data: BMP rows are bottom-up */
+//     for(int y=SCREEN_HEIGHT-1;y>=0;y--)
+//     {
+//         for(int x=0;x<SCREEN_WIDTH;x++)
+//         {
+//             int offset=(x*fb_width+(fb_width-1-y))*3;
+
+//             /* Framebuffer is already BGR */
+//             fwrite(&fb[offset],1,3,fp);
+//         }
+//     }
+
+//     int error=ferror(fp);
+//     fclose(fp);
+
+//     return error ? -1 : 0;
+// }
 
 // int read_table(char *file, int cols) {
 //     FILE *fp = fopen(file, "r");
@@ -251,6 +332,7 @@ int tcp_probe(char *host, int port, PrintConsole *screen, int logrow) {
         struct timeval timeout = {
             .tv_sec = 0,
             .tv_usec = 500000
+            // .tv_usec = 100000
         };
         // select() allows us to wait for connection to finish
         // status>0 socket is ready
@@ -322,6 +404,7 @@ int main(int argc, char const* argv[]) {
     char host_start_str[INET_ADDRSTRLEN];
     char host_end_str[INET_ADDRSTRLEN];
     char host_query_str[INET_ADDRSTRLEN];
+    // char path_screenshot[] = "sdmc:/HostScan/topscreen.bmp";
     int port_query;
     int result;
     int retries = 2;
@@ -337,7 +420,7 @@ int main(int argc, char const* argv[]) {
         .hosts = NULL
     };
     int scan_complete = 0;
-    if (mkdir("sdmc:/3dscan", 0777) == 0 || errno == EEXIST) {
+    if (mkdir("sdmc:/HostScan", 0777) == 0 || errno == EEXIST) {
         // Directory exists or was successfully created
     } else {
         perror("mkdir");
@@ -378,13 +461,14 @@ int main(int argc, char const* argv[]) {
 		if (kDown & KEY_START) break; // break in order to return to hbmenu
 
         // Controls and info
-        char title[] = "3DS host discovery";
+        char title[] = "3DS Host Scan";
         char exit_info[] = "Press START to exit";
         char scan_prompt[] = "Press A to begin scan";
         char interrupt_prompt[] = "Hold B to interrupt scan";
         char table_prompt[] = "Press X to toggle results table";
         char clear_prompt[] = "Press Y to clear top screen";
         char scroll_prompt[] = "Press up/down D-pad to scroll table";
+        // char screenshot_prompt[] = "Press SELECT to save screenshot";
         print_bottom(1, 1, title, &bottomscreen);
         print_bottom(2, 1, exit_info, &bottomscreen);
         print_bottom(3, 1, scan_prompt, &bottomscreen);
@@ -392,6 +476,7 @@ int main(int argc, char const* argv[]) {
         print_bottom(5, 1, table_prompt, &bottomscreen);
         print_bottom(6, 1, clear_prompt, &bottomscreen);
         print_bottom(7, 1, scroll_prompt, &bottomscreen);
+        // print_bottom(8, 1, screenshot_prompt, &bottomscreen);
 
         // get network info
         struct network_info net_info;
@@ -448,6 +533,7 @@ int main(int argc, char const* argv[]) {
             result_table.data = NULL;
             result_table.hosts = NULL;
             int rows=(int)(host_range[1]-host_range[0]);
+            rows++; // add 1 for inclusive end
             result_table.m = rows;
             result_table.n = n_services;
             result_table.data=calloc(result_table.m * result_table.n, sizeof(int));
@@ -457,7 +543,6 @@ int main(int argc, char const* argv[]) {
             }
             int row = 0;
             for (uint32_t i = host_range[0]; i <= host_range[1]; i++) {
-            // for (uint32_t i = host_range[0]; i <= host_range[0] + 1; i++) {
                 // check for new inputs
                 hidScanInput();
                 kHeld = hidKeysHeld();
@@ -475,7 +560,6 @@ int main(int argc, char const* argv[]) {
                 strcpy(result_table.hosts[row], host_query_str);
                 // scan ports
                 for (int j = 0; j < n_services; j++) {
-                // for (int j = 0; j < 1; j++) {
                     hidScanInput();
                     kHeld = hidKeysHeld();
                     if ((kHeld & KEY_B) || (interrupt == 1)) {
@@ -508,7 +592,13 @@ int main(int argc, char const* argv[]) {
             row++;
             }
             scan_complete = 1;
-            write_table(&result_table, "sdmc:/3dscan/results.tsv");
+            // snprintf(
+            //     message_top, sizeof(message_top),
+            //     "# PRE-WRITE row=%d host=%s\n",
+            //     row, result_table.hosts[row]
+            // );
+            // print_top(logrow,1, message_top, &topscreen);
+            write_table(&result_table, "sdmc:/HostScan/results.tsv", logrow, &topscreen);
         }
         if (kDown & KEY_X) {
             if (scan_complete == 0) {
@@ -550,6 +640,9 @@ int main(int argc, char const* argv[]) {
             }
             print_table(row_start, row_end, &result_table, &topscreen);
         }
+        // if (kDown & KEY_SELECT) {
+        //     save_screenshot(path_screenshot);
+        // }
         interrupt=0; // clear interrupt state
 		// Flush and swap framebuffers
 		gfxFlushBuffers();
