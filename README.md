@@ -65,9 +65,9 @@ After exiting, the app will remain visible on the homebrew launcher.
 
 ## Usage
 
-1. Launch 3DSHostScan and press `A` to begin scan
+1. Launch 3DSHostScan and press `A` to begin scan.
 
-2. Results can be viewed in two ways
+2. Results can be viewed in two ways.
 
     i) View results directly in the app by pressing `X` once the scan is complete. Use `UP` and `DOWN` to scroll pages.
 
