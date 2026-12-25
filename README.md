@@ -1,26 +1,22 @@
 # 3DS Host Scan
 
-A 3DS homebrew app to scan for reachable hosts.
+![](./img/icon.png)
+
+3DS homebrew app to scan for reachable hosts.
 
 ![](./img/1900-10-25_13-12-11.307_bot.bmp)
 
 ## Warning
 
-Scanning networks can be illegal. Use app on authorized networks only.
+Scanning networks can be illegal. Use on authorized networks only.
 
 ## Install
 
 For **users**.
 
-Launch Homebrew. Press `Y` to start 3DSlink netloader.
+Upload .3dsx file to `sdmc:/3ds/`. [ftpd](https://github.com/mtheall/ftpd) recommended.
 
-An IP will be shown. Use it in the command below.
-
-```
-# device_ip: ip address of 3DS
-# for help installing 3dslink, see devkitpro docker container in 'Build' section
-3dslink -a <device_ip> HostScan.3dsx
-```
+Once uploaded, HostScan is launchable from homebrew.
 
 ## Build
 
@@ -47,9 +43,9 @@ docker run --rm \
 
 3. Upload to 3DS
 
-Launch Homebrew. Press Y to start 3DSlink netloader.
+Launch homebrew. Press Y to start 3DSlink netloader.
 
-An IP will be shown. Use it in the command below.
+An IP will show. Use in command below.
 
 ```
 docker run --rm \
@@ -59,9 +55,9 @@ docker run --rm \
     sh -c 'export PATH="$DEVKITARM/bin:$PATH"; 3dslink -a <device_ip> HostScan.3dsx'
 ```
 
-Once successful, the app will launch.
+Once successful, app launches.
 
-After exiting, the app will remain visible on the homebrew launcher.
+After exiting, app remains visible on homebrew launcher.
 
 ## Usage
 
@@ -69,13 +65,13 @@ After exiting, the app will remain visible on the homebrew launcher.
 
 2. Results can be viewed in two ways.
 
-    i) View results directly in the app by pressing `X` once the scan is complete. Use `UP` and `DOWN` to scroll pages.
+    i) View results in app by pressing `X` once the scan is complete. Use `UP` and `DOWN` to scroll pages.
 
-    ii) Or, use [ftpd](https://github.com/mtheall/ftpd) to download `sdmc:/HostScan/results.tsv` to your computer. 
+    ii) Or, use [ftpd](https://github.com/mtheall/ftpd) to download `sdmc:/HostScan/results.tsv` to your computer.
 
 ## Example
 
-For example, 3DSHostScan was used to detect services on a gateway (10.0.0.1; DNS [53], HTTP [80], & HTTPS [443]) and on a laptop (10.0.0.40; SSH [22], HTTP [8000], minecraft [25565]).
+For example, 3DSHostScan detected services on a gateway (10.0.0.1; DNS [53], HTTP [80], & HTTPS [443]) and on a laptop (10.0.0.40; SSH [22], HTTP [8000], minecraft [25565]).
 
 ```
 head -n 1 results.tsv; awk '$1=="10.0.0.1" || $1=="10.0.0.40"' results.tsv 
@@ -90,8 +86,3 @@ host    22      23      53      80      443     445     631     8000    25565
 - Flexible hosts and ports
 - Single probe mode
 - Write debug log
-
-
-
-
-
